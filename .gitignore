@@ -1,0 +1,18 @@
+# Bagimliliklar
+node_modules/
+
+# Gizli ya da kisisel dosyalar: depoya eklenmemeli.
+# Not: .gitignore bir garanti degildir; daha once Git'e eklenmis dosyalari korumaz.
+# GitHub'a calisma klasorunu degil, ZIP'ten cikan temiz klasoru yukle.
+cuzdan/
+ayar.json
+
+# Calisma sirasinda olusan durum, kilit, log ve kanit dosyalari
+claim-durum.json
+claim-durum.json.*.tmp
+claim.kilit
+claim-log.jsonl
+kanit/
+izle-durum.json
+izle-log.jsonl
+izle-gizli.vbs

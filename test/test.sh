@@ -46,6 +46,9 @@ ctl "{\"faucetStatus\":\"open\",\"chainGenesis\":\"$GEN_DEVNET\"}"; r; bekle "fa
 ctl "{\"chainGenesis\":\"$GEN_TESTNET\",\"rpcGenesis\":\"$GEN_DEVNET\"}"; r; bekle "RPC devnet genesis" 1 0 yok "yanlis ag"
 ctl "{\"rpcGenesis\":\"$GEN_TESTNET\",\"healthReady\":false}"; r --kontrol; bekle "/health hazir degil -> kontrol" 2 0 yok "faucet hazir degil"
 r; bekle "/health hazir degil -> claim istek gondermez" 2 0 yok "faucet hazir degil"
+for hm in 503true string missing badjson; do
+  yeni "h-$hm"; ctl "{\"healthMode\":\"$hm\"}"; r; bekle "/health $hm -> hazir sayilmaz, istek yok" 2 0 yok "faucet hazir degil"
+done
 
 echo "== bekleyen istek + faucet hazir degil"
 yeni saglik; ctl '{"queue":["drop"]}'; r; bekle "cevap koptu -> bilinmiyor" 2 1 bilinmiyor
@@ -95,10 +98,21 @@ yeni fail; ctl '{"queue":["okfail"]}'; r; bekle "ExtrinsicFailed -> basarisiz" 1
 r; bekle "basarisiz sonrasi istek yok" 1 1 basarisiz "incelenmeden"
 yeni other; ctl '{"queue":["okother"]}'; r; bekle "basari ama aktarim baskasina -> dogrulanamadi" 1 1 dogrulanamadi "aktarim gorulmedi"
 
+echo "== kontrol, bekleyen islemin sonucunu nihai sonuc yapar"
+yeni kfail; ctl '{"queue":["okfail"],"finalizeAfter":100}'; r; bekle "basarisiz olacak islem -> kabul" 2 1 kabul "finalized bekleniyor"
+finalizeIlerlet 120; r --kontrol; bekle "kontrol: islem zincirde basarisiz -> cikis 1" 1 1 basarisiz "basarisiz"
+r --kontrol; bekle "tekrar kontrol: basarisiz durum -> cikis 1" 1 1 basarisiz "incelenmeden"
+yeni kother; ctl '{"queue":["okother"],"finalizeAfter":100}'; r; bekle "baskasina aktarim olacak islem -> kabul" 2 1 kabul "finalized bekleniyor"
+finalizeIlerlet 120; r --kontrol; bekle "kontrol: aktarim baskasina -> cikis 1" 1 1 dogrulanamadi "aktarim gorulmedi"
+yeni kok; ctl '{"queue":["ok"],"finalizeAfter":100}'; r; bekle "basarili olacak islem -> kabul" 2 1 kabul "finalized bekleniyor"
+ctl '{"healthReady":false}'; finalizeIlerlet 120; r --kontrol; bekle "kontrol: finalized + faucet hazir degil -> yine cikis 0" 0 1 finalized "onceki claim finalized"
+yeni kok2; ctl '{"queue":["ok"],"finalizeAfter":100}'; r; bekle "basarili olacak islem -> kabul" 2 1 kabul "finalized bekleniyor"
+finalizeIlerlet 120; gecmis 90000000 ilkGonderim; r; bekle "claim modu: onceki islem simdi finalized -> yeni istek yok, cikis 0" 0 1 finalized "onceki claim finalized"
+
 echo "== gec finality + kontrol ile cozum"
 yeni gec; ctl '{"queue":["ok"],"finalizeAfter":200}'; r; bekle "finality gec -> kabul" 2 1 kabul "finalized bekleniyor"
 finalizeIlerlet 220
-r --kontrol; bekle "kontrol -> islem bulundu, finalized" 0 1 finalized "kontrol tamam"
+r --kontrol; bekle "kontrol -> islem bulundu, finalized" 0 1 finalized "onceki claim finalized"
 
 echo "== retry_later, cevap yok, txHash yok"
 yeni retry; ctl '{"queue":["e503","hang","notx","e429","ok"]}'; r; bekle "503 -> bekle" 2 1 bekle
@@ -131,7 +145,7 @@ grep -q "gecici hata (test)" "$OUT" && echo "       gecici hata gercekten olustu
 yeni olayhata2; ctl '{"queue":["ok"],"finalizeAfter":100}'; r; bekle "finality gec -> kabul" 2 1 kabul "finalized bekleniyor"
 finalizeIlerlet 120
 ctl '{"eventsHata":1}'; r --kontrol; bekle "kontrolde gecici hata -> dur, ilerleme kaydedilmez" 1 1 kabul "beklenmeyen hata"
-r --kontrol; bekle "ikinci kontrol -> ayni blok bulunur, finalized" 0 1 finalized "kontrol tamam"
+r --kontrol; bekle "ikinci kontrol -> ayni blok bulunur, finalized" 0 1 finalized "onceki claim finalized"
 
 echo "== uzun bekleme (70 sn): zaman asimi zamanlayicilari calismayi bozmamali"
 yeni uzun; ctl '{"queue":["nevertx"]}'; CLAIM_FINAL_BEKLE_SN=70 CLAIM_POLL_MS=2000 r; bekle "70 sn finality bekleme" 2 1 kabul "finalized bekleniyor"

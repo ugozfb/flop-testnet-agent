@@ -162,7 +162,8 @@ En alttaki `SONUC` satırına bak:
 | SONUC'ta şu geçiyorsa | Anlamı | Ne yapacaksın |
 |---|---|---|
 | `claim finalized` | Para geldi ve zincirde doğrulandı | Bitti |
-| `kontrol tamam, faucet acik ve hazir` | Kuru deneme temiz | Claim atabilirsin |
+| `kontrol tamam, faucet acik ve hazir` | Kuru deneme temiz. Sonunda `bekleyen istek var` yazıyorsa claim komutu yeni talep değil, önceki isteği aynı nonce ile tekrarlar | Claim atabilirsin |
+| `onceki claim finalized` | Önceki kabul edilmiş claim bu çalışmada zincirde doğrulandı; yeni istek gönderilmedi | Bitti |
 | `faucet hazir degil` | Faucet hazır değil, istek gönderilmedi. Bekleyen bir istek varsa kaydı korunur | Bekle, 5. adımla bak, hazır olunca aynı komutu çalıştır |
 | `bilinmiyor` ya da `bekle:` | Kesin cevap gelmedi, istek kaydedildi | Yazan saatten sonra, faucet hazırken **aynı komutu** çalıştır. Betik aynı isteği (aynı nonce) gönderir, ikinci ödeme olmaz |
 | `bekleme suresi dolmadi` | Bekleyen isteği tekrar göndermenin zamanı gelmedi | Yazan saati bekle |
@@ -171,7 +172,7 @@ En alttaki `SONUC` satırına bak:
 | `reddedildi` | Faucet reddetti | Sebebi oku. `agent_spend_missing` = önce önceki 10 FLOP harcanmalı (8. adım) |
 | `incelenmeden yeni istek yok` | Önceki istek reddedildi, zincirde başarısız oldu ya da doğrulanamadı | `claim-durum.json` ve `kanit\` klasörüne bak. Sebebi giderdiysen `--yeni-istek` ile çalıştır |
 | `durduruldu` | Faucet "operatöre bildir" dedi | Dur, kanıt dosyasıyla bildir |
-| `islem zincirde basarisiz` ya da `aktarim gorulmedi` | İşlem başarısız ya da para sana gelmedi | `kanit\` klasöründeki son dosyayı incele |
+| `islem zincirde basarisiz` ya da `aktarim gorulmedi` | İşlem zincirde başarısız oldu ya da para sana gelmedi | `kanit\` klasöründeki son dosyayı incele. Sebebi giderdiysen `--yeni-istek` |
 | `kilit var` | Başka bir pencerede çalışıyor ya da önceki çalışma yarıda kesildi | Çalışan pencere yoksa `claim.kilit` dosyasını sil |
 | `durum dosyasi guvenilir degil` | `claim-durum.json` bozuk ya da tanınmıyor | **Silme**, önce incele |
 | `parola yok` ya da `parola yanlis` | Parola girilmemiş (pencere kapanınca silinir) ya da yanlış | Parolayı tekrar gir (aşağıda) |
@@ -193,7 +194,9 @@ $p = Read-Host "Cuzdan parolasi" -AsSecureString; $env:FLOP_KEY_PASSWORD = [Syst
 
 Faucet, ikinci 10 FLOP'u vermeden önce ilkinin **harcanmasını** istiyor (`rolloverRequiresSpend`). Harcama için testnet inference gateway'i gerekiyor; 25.11.2026 itibarıyla yayımlanmadı. O zamana kadar cüzdan başına tek claim. Bu dönemde betiği tekrar çalıştırırsan ilk 24 saatte betiğin kendisi `erken` deyip durur; sonrasında faucet `agent_spend_missing` ile reddeder ve betik yine durur. İkisinin de zararı yok.
 
-## 9. Hangi dosya ne? (hepsi `.gitignore`'da, depoya girmez)
+## 9. Hangi dosya ne?
+
+Bu dosyalar çalışırken senin klasöründe oluşur ve `.gitignore`'da listelidir. `.gitignore` bir garanti değildir; daha önce Git'e eklenmiş dosyaları korumaz. Kendi kopyanı GitHub'a yükleyeceksen **çalışma klasörünü değil**, ZIP'ten çıkardığın temiz klasörü yükle.
 
 | Dosya | Ne |
 |---|---|
@@ -250,13 +253,24 @@ $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries
 Register-ScheduledTask -TaskName "FLOP izleyici" -Action $act -Trigger $trg -Settings $set -Description "FLOP testnet izleyici (anahtarsiz), saatte bir"
 ```
 
-⌨️ Hemen bir kez çalıştırıp sonucuna bak (`LastTaskResult : 0` olmalı):
+⌨️ Görevi hemen bir kez başlat:
 ```powershell
 Start-ScheduledTask -TaskName "FLOP izleyici"
+```
+
+Bu komut görevi başlatır ama **bitmesini beklemez**. 1-2 dakika bekle, sonra iki şeye bak:
+
+⌨️ Görevin son çalışması: `LastRunTime` az önceki saat olmalı, `LastTaskResult : 0` olmalı:
+```powershell
 Get-ScheduledTaskInfo -TaskName "FLOP izleyici"
 ```
 
-Bilgisayar kapalıyken kaçan çalışmayı, açılıp oturum açınca bir kez yapar, sonra saatte bir devam eder. Değişiklik o arada olduysa bildirimi geç de olsa gönderir.
+⌨️ İzleyicinin son kayıt satırı: başındaki `"zaman"` az önceki saat olmalı (saat UTC'dir, Türkiye saatinden 3 saat geridir):
+```powershell
+Get-Content C:\dev\flop-agent\izle-log.jsonl -Tail 1
+```
+
+Bilgisayar kapalıyken kaçan çalışmayı, açılıp oturum açınca bir kez yapar, sonra saatte bir devam eder. İzleyici her çalıştığında o anki durumu bir önceki çalışmada gördüğüyle karşılaştırır ve farkı bildirir. Bu yüzden bilgisayar kapalıyken değişip yeniden eski hâline dönen bir durumu göremez.
 
 Klasörün `C:\dev\flop-agent` değilse komutlardaki yolları kendi klasörüne göre değiştir.
 
@@ -266,11 +280,12 @@ Klasörün `C:\dev\flop-agent` değilse komutlardaki yolları kendi klasörüne 
 - Betik her çalışmada **tek** istek gönderir, döngüye girmez.
 - Sonucu belirsiz kalan istekte yeni nonce üretmez. Faucet reddederse sen bakmadan yeni istek göndermez.
 - Aynı anda tek kopya çalışır. Durum dosyası bozuksa durur ve dosyaya dokunmaz.
-- Sonucu zincirden doğrular: işlem kesinleşmiş blokta, başarılı ve sana aktarım olmalı.
+- Sonucu zincirden doğrular: işlem kesinleşmiş blokta, başarılı ve sana aktarım olmalı. Önceki bir isteğin sonucu çıktıysa o çalışma o sonuçla biter, yeni istek göndermez.
+- Faucet'in sağlık sayfası hem başarılı bir HTTP kodu hem `ready: true` döndürmüyorsa istek gönderilmez.
 
 ## Testler
 
-Gerçek faucet'e dokunmadan önce betik, sahte bir zincir ve sahte bir faucet üzerinde **58 senaryoda** sınandı. Testler Linux/macOS/WSL'de çalışır ve GitHub Actions her yüklemede yeniden çalıştırır:
+Gerçek faucet'e dokunmadan önce betik, sahte bir zincir ve sahte bir faucet üzerinde **71 senaryoda** sınandı. Testler Linux/macOS/WSL'de çalışır ve GitHub Actions her yüklemede yeniden çalıştırır:
 
 ```bash
 npm ci
@@ -279,6 +294,6 @@ npm test
 
 ## Teşekkür
 
-Betikler Claude (Anthropic) ile yazıldı, ChatGPT'ye 4 tur bağımsız olarak denetletildi (7 hata bulundu ve düzeltildi). İkisi de hiçbir anahtar, kelime ya da parola görmedi. Resmî tarif: [flop.network/llms.txt](https://flop.network/llms.txt) ("Get Testnet FLOP").
+Betikler Claude (Anthropic) ile yazıldı, ChatGPT'ye bağımsız olarak denetletildi; 5 turda bulunan 9 hata düzeltildi. İkisi de hiçbir anahtar, kelime ya da parola görmedi. Resmî tarif: [flop.network/llms.txt](https://flop.network/llms.txt) ("Get Testnet FLOP").
 
 Lisans: [MIT](LICENSE)

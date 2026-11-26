@@ -1,4 +1,4 @@
-// FLOP testnet agent faucet claim v5. Resmi tarif: flop.network/llms.txt "Get Testnet FLOP".
+// FLOP testnet agent faucet claim v6. Resmi tarif: flop.network/llms.txt "Get Testnet FLOP".
 // Kullanim (C:\dev\flop-agent icinde):
 //   node claim.mjs --keystore <dosya> --kontrol      Yalniz kontrol: zincir, faucet (/chain, /limits, /health), bakiye, parola.
 //                                                    Claim istegi GONDERMEZ.
@@ -18,7 +18,7 @@ import { Keyring } from '@polkadot/keyring';
 import { stringToU8a, u8aToHex } from '@polkadot/util';
 import { cryptoWaitReady, signatureVerify } from '@polkadot/util-crypto';
 
-const SURUM = 'claim v5';
+const SURUM = 'claim v6';
 const DIR = process.env.CLAIM_DIR || path.dirname(fileURLToPath(import.meta.url));
 const FAUCET = (process.env.CLAIM_FAUCET || 'https://faucet.flop.network').replace(/\/+$/, '');
 const RPC = process.env.CLAIM_RPC || 'wss://testnet.flop.network';
@@ -294,8 +294,13 @@ if (durum && durum.durum === 'kabul') {
     adim('onceki claim', false, 'txHash ' + durum.txHash + ' finalized zincirde henuz yok (' + v.taranan + ' blok tarandi, son blok ' + v.sonBlok + ', kalan ' + v.kalan + ')');
     await bitir(2, 'onceki claim finalized bekliyor; yeni istek gonderilmedi');
   }
-  if (v.sonuc === 'finalized') adim('onceki claim', true, 'finalized blok ' + v.blok + ', +' + flop(BigInt(v.aktarim)) + ' FLOP bize aktarildi, txHash ' + durum.txHash);
-  else adim('onceki claim', false, v.sonuc.toUpperCase() + ': ' + JSON.stringify({ blok: v.blok, olaylar: v.olaylar }));
+  // Bekleyen islemin sonucu bu calismanin NIHAI sonucudur; faucet kontrollerine ve yeni istege gecilmez.
+  if (v.sonuc === 'finalized') {
+    adim('onceki claim', true, 'finalized blok ' + v.blok + ', +' + flop(BigInt(v.aktarim)) + ' FLOP bize aktarildi, txHash ' + durum.txHash);
+    await bitir(0, 'onceki claim finalized: +' + flop(BigInt(v.aktarim)) + ' FLOP (blok ' + v.blok + '); yeni istek gonderilmedi');
+  }
+  adim('onceki claim', false, v.sonuc.toUpperCase() + ': ' + JSON.stringify({ blok: v.blok, olaylar: v.olaylar }));
+  await bitir(1, (v.sonuc === 'basarisiz' ? 'onceki claim: islem zincirde basarisiz oldu' : 'onceki claim: islem bulundu ama bize aktarim gorulmedi') + '; incelenmeden yeni istek yok');
 }
 
 // ---------- 6. faucet /chain ve /limits ----------
@@ -319,7 +324,7 @@ adim('faucet /limits', limitOk, { status: fau && fau.status, claimPath: agent &&
 // /health ready:true degilse istek gonderilmez. Hazir degilken faucet HTTP 503 ile JSON govde dondurur.
 const saglik = await getJson(FAUCET + '/health');
 const sj = saglik.j;
-const hazir = !!sj && sj.ready === true;
+const hazir = saglik.status >= 200 && saglik.status < 300 && !!sj && sj.ready === true;   // HTTP hata kodunda ready:true olsa da hazir degil
 const nedenler = [];
 if (sj && sj.signing && sj.signing.held === true) nedenler.push('imzalayici beklemede (' + (sj.signing.reason || '?') + ')');
 if (sj && sj.dependencies && typeof sj.dependencies === 'object') {
@@ -340,7 +345,11 @@ if (KONTROL) {
   }
   if (durum) bilgi('son claim', { durum: durum.durum, nonce: durum.nonce, txHash: durum.txHash || null, zaman: durum.zaman, tekrarSonra: durum.tekrarSonra || null });
   if (agent && agent.rolloverRequiresSpend === true) bilgi('kural', 'faucet sonraki grant icin oncekinin harcanmasini istiyor (rolloverRequiresSpend)');
-  await bitir(faucetHazir ? 0 : 2, faucetHazir ? 'kontrol tamam, faucet acik ve hazir; istek gonderilmedi' : 'kontrol tamam, faucet hazir degil; istek gonderilmedi');
+  if (durum && KESIN_HATA.includes(durum.durum)) {
+    await bitir(1, 'kontrol: onceki sonuc (' + durum.durum + ') incelenmeden yeni istek yok. Sebep giderildiyse --yeni-istek ile calistir');
+  }
+  const bekleyenNot = durum && BEKLEYEN.includes(durum.durum) ? '; bekleyen istek var, claim komutu ayni nonce ile tekrarlar' : '';
+  await bitir(faucetHazir ? 0 : 2, (faucetHazir ? 'kontrol tamam, faucet acik ve hazir' : 'kontrol tamam, faucet hazir degil') + bekleyenNot + '; istek gonderilmedi');
 }
 
 // ---------- 7. istegi hazirla ----------

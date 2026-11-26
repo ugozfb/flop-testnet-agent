@@ -24,7 +24,7 @@ A key that lives in a browser extension can't be used by a script, so these scri
 ## What `claim.mjs` does
 
 1. Connects to the testnet RPC and compares the genesis hash with the official value.
-2. Checks the faucet's `/chain`, `/limits` **and `/health`**. `/limits` can say `open` while `/health` says `ready: false`; no request is sent unless the faucet is ready.
+2. Checks the faucet's `/chain`, `/limits` **and `/health`**. `/limits` can say `open` while `/health` says `ready: false`; no request is sent unless `/health` returns a 2xx status **and** `ready: true`.
 3. Signs the message with your sr25519 key and verifies the signature locally.
 4. Sends **one** request. No retry loops.
 5. Searches finalized blocks for the returned `txHash` and checks the `ExtrinsicSuccess` and `balances.Transfer` events to your address.
@@ -37,6 +37,7 @@ Every run writes an evidence file to `kanit/` (request, response, block, events)
 - **Refusal = stop.** After `fix_request`, `report_to_operator`, an on-chain failure or an unverifiable result, no new request is sent until you pass `--yeni-istek` on purpose.
 - **One process at a time** (`claim.kilit`). A corrupt or unrecognised state file stops the script and is left untouched.
 - **24-hour rule** after a finalized claim.
+- **A resolved pending claim ends the run.** If a run finds the result of an earlier accepted claim, that result is the run's final result (`0` verified, `1` failed or unverifiable, `2` not final yet) and nothing new is sent.
 
 ## Real run (25 Nov 2026)
 
@@ -105,7 +106,8 @@ Output is in Turkish. Look at the last `SONUC` (result) line. Exit codes: `0` do
 | `SONUC` contains | Meaning | What to do |
 |---|---|---|
 | `claim finalized` | Paid and verified on-chain | Done |
-| `kontrol tamam, faucet acik ve hazir` | Dry run OK | You can claim |
+| `kontrol tamam, faucet acik ve hazir` | Dry run OK (`bekleyen istek var` = the claim command will resend the pending request) | You can claim |
+| `onceki claim finalized` | An earlier accepted claim was verified on-chain in this run; nothing new sent | Done |
 | `faucet hazir degil` | Faucet not ready; nothing sent (a pending request is kept) | Wait, check `/health`, rerun the same command |
 | `bilinmiyor` / `bekle:` | No definitive answer; request saved | After the printed time, rerun the same command (same nonce) |
 | `bekleme suresi dolmadi` | Too early to resend the pending request | Wait until the printed time |
@@ -114,7 +116,7 @@ Output is in Turkish. Look at the last `SONUC` (result) line. Exit codes: `0` do
 | `reddedildi` | Faucet refused (e.g. `agent_spend_missing`) | Read the reason |
 | `incelenmeden yeni istek yok` | Previous request was refused, failed or unverifiable | Inspect `claim-durum.json` and `kanit/`; once fixed, rerun with `--yeni-istek` |
 | `durduruldu` | Faucet said `report_to_operator` | Stop and report |
-| `islem zincirde basarisiz` / `aktarim gorulmedi` | On-chain failure or no transfer to you | Inspect the evidence file |
+| `islem zincirde basarisiz` / `aktarim gorulmedi` | On-chain failure or no transfer to you | Inspect the evidence file; once fixed, `--yeni-istek` |
 | `kilit var` | Another run is active, or a run was cut off | If none is running, delete `claim.kilit` |
 | `durum dosyasi guvenilir degil` | State file corrupt or unrecognised | Don't delete it; inspect it first |
 | `parola yok` / `parola yanlis` | Password env var missing or wrong | Re-enter it (resending a pending request needs no password) |
@@ -129,9 +131,11 @@ Keyless: it never touches the wallet. It runs `flop network status`, reads GitHu
 
 Setup in short: install the ntfy app, subscribe to a hard-to-guess topic (**the topic name works like a password**), copy `ayar.ornek.json` to `ayar.json` with your topic, run `node izle.mjs --test-bildirim`, then `node izle.mjs`, and schedule it hourly with Task Scheduler. The exact commands are in section 10 of [Turkce-Kurulum.md](Turkce-Kurulum.md).
 
-## Files created at runtime (git-ignored)
+## Files created at runtime
 
 `cuzdan/` (encrypted keystore), `ayar.json` (your ntfy topic), `claim-durum.json` (pending request state), `claim.kilit`, `claim-log.jsonl`, `kanit/` (evidence), `izle-durum.json`, `izle-log.jsonl`, `izle-gizli.vbs`.
+
+They are listed in `.gitignore`, but `.gitignore` is not a guarantee and does not protect files already added to Git. If you publish your own copy, upload a clean folder, never your working folder.
 
 ## Tests
 
@@ -140,7 +144,7 @@ npm ci
 npm test
 ```
 
-58 scenarios against a local fake chain and a fake faucet (`test/mock.mjs`, real Substrate metadata, sr25519 signatures actually verified). They cover pre-checks, `/health`, timeouts, retry-later, refusals, the same nonce, lost responses, corrupt and unknown state, concurrent runs and stale locks, on-chain failure, transfers to someone else, late finality and transient RPC errors. Runs on Linux/macOS/WSL; CI runs it on every push.
+71 scenarios against a local fake chain and a fake faucet (`test/mock.mjs`, real Substrate metadata, sr25519 signatures actually verified). They cover pre-checks, `/health` (including HTTP errors with `ready: true`, string or missing `ready`, broken JSON), timeouts, retry-later, refusals, the same nonce, lost responses, corrupt and unknown state, concurrent runs and stale locks, on-chain failure, transfers to someone else, late finality, exit codes of `--kontrol` after a resolved claim, and transient RPC errors. Runs on Linux/macOS/WSL; CI runs it on every push.
 
 ## Limitations
 
@@ -150,7 +154,7 @@ npm test
 
 ## Credits
 
-Written with Claude (Anthropic) and independently reviewed by ChatGPT over four rounds (seven bugs found and fixed). Neither ever saw a private key, seed phrase or password.
+Written with Claude (Anthropic) and independently reviewed by ChatGPT over five rounds (nine bugs found and fixed). Neither ever saw a private key, seed phrase or password.
 
 ## License
 

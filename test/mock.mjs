@@ -35,7 +35,7 @@ const sysIdx = pallets.find((p) => p.name.toString() === 'System').index.toNumbe
 function remarkExt(metin) { return registry.createType('Extrinsic', registry.createType('Call', { callIndex: [sysIdx, 0], args: { remark: metin } })); }
 const DI = { weight: { refTime: 1, proofSize: 1 }, class: 'Normal', paysFee: 'Yes' };
 
-const ctl = { queue: [], eventsHata: 0, healthReady: true, finalizeAfter: 2, faucetStatus: 'open', chainGenesis: GEN, rpcGenesis: GEN };
+const ctl = { queue: [], eventsHata: 0, healthReady: true, healthMode: null, finalizeAfter: 2, faucetStatus: 'open', chainGenesis: GEN, rpcGenesis: GEN };
 let blok = 1000;                 // finalized blok numarasi
 const bloklar = new Map();       // n -> { ext: [hex], events: hex }
 const krediler = [];             // { blok, adres, miktar }
@@ -119,6 +119,11 @@ const srv = http.createServer((req, res) => {
     if (req.url === '/_state') return send(res, 200, { ...ctl, blok, istatistik });
     if (req.url === '/chain') return send(res, 200, { network: 'testnet', genesisHash: ctl.chainGenesis, caip2: 'polkadot:' + ctl.chainGenesis.slice(2, 34) });
     if (req.url === '/health') {
+      // healthMode: 503true (HTTP hata kodu ama ready:true), string (ready:"true"), missing (ready yok), badjson
+      if (ctl.healthMode === '503true') return send(res, 503, { status: 'degraded', ready: true });
+      if (ctl.healthMode === 'string') return send(res, 200, { status: 'ok', ready: 'true' });
+      if (ctl.healthMode === 'missing') return send(res, 200, { status: 'ok' });
+      if (ctl.healthMode === 'badjson') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ready": tru'); }
       if (ctl.healthReady) return send(res, 200, { status: 'ok', live: true, ready: true, dependencies: { signer: { ok: true }, indexer: { ok: true } }, signing: { held: false, reason: null } });
       return send(res, 503, { status: 'degraded', live: true, ready: false, dependencies: { signer: { ok: true }, indexer: { ok: false, reason: 'indexer_unavailable' } }, signing: { held: true, reason: 'boot', sinceSeconds: 120 } });
     }

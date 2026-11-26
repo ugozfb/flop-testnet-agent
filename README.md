@@ -3,7 +3,7 @@
 Two small Node.js scripts for taking part in the **FLOP Network testnet as an agent** from a Windows PC:
 
 - **`claim.mjs`** claims testnet FLOP from the official faucet using the official signed recipe, then proves the result on-chain: it finds the returned transaction in a **finalized** block and checks that it succeeded and paid your address.
-- **`izle.mjs`** is a **keyless watcher**. Once an hour it checks the faucet, chain, runtime, RPC, gateway, CLI version, selected GitHub issues and the official agent guide, and sends a phone notification (via [ntfy](https://ntfy.sh)) when something changes.
+- **`izle.mjs`** is a **keyless watcher**. Once an hour it checks the faucet, chain, runtime, RPC, the testnet inference gateway (health and model list), CLI version, selected GitHub issues and the official agent guide, and sends a phone notification (via [ntfy](https://ntfy.sh)) when something changes.
 
 **Türkçe, adım adım kurulum rehberi:** [Turkce-Kurulum.md](Turkce-Kurulum.md)
 
@@ -20,6 +20,20 @@ Most guides stop at "install a browser wallet, add the network, copy your addres
 5. Repeating the same nonce returns the same transaction and never pays twice. Use a new nonce only after a definitive result.
 
 A key that lives in a browser extension can't be used by a script, so these scripts use an encrypted keystore created by the **official CLI** (`@flop-labs/cli`).
+
+### The official CLI command, and why this script still exists
+
+Since CLI 0.9.0 (25 Nov 2026) the official CLI can send the same signed claim itself:
+
+```powershell
+node node_modules\@flop-labs\cli\dist\cli.js --network testnet --keystore cuzdan\testnet-agent.json --password-env FLOP_KEY_PASSWORD faucet request
+```
+
+Reading the CLI 0.9.1 source: it checks `/limits`, signs with a new nonce, sends once and prints the nonce and the transaction hash. If the answer is lost, you have to note the nonce yourself and rerun with `--nonce <n>`. Its `finalized` field comes from the faucet's reply.
+
+`claim.mjs` adds what that command leaves to you: it saves the signed request to disk and resends the same nonce on its own, refuses to send while `/health` is not ready, finds the transaction in a finalized block over its own RPC connection, writes an evidence file and keeps a lock and the 24-hour rule. Use either one, but don't mix them for the same claim: if `claim.mjs` has a pending request, finish it with `claim.mjs`.
+
+This comparison is based on reading the CLI 0.9.1 code and running the command against the local fake faucet used by the tests (same nonce returned the same transaction). It was not run against the live faucet.
 
 ## What `claim.mjs` does
 
@@ -123,11 +137,13 @@ Output is in Turkish. Look at the last `SONUC` (result) line. Exit codes: `0` do
 | `yanlis ag` / `faucet agi dogrulanamadi` | Genesis mismatch | Stop; check official announcements |
 | `RPC okunamadi` / `beklenmeyen hata` | Connection problem | Retry later; a pending request is kept |
 
-**Second claim:** the faucet requires the previous grant to be spent first (`rolloverRequiresSpend`). Spending needs the testnet inference gateway, which was not published yet on 25 Nov 2026. Until then, one claim per wallet.
+**Second claim:** the faucet requires the previous grant to be spent first (`rolloverRequiresSpend`). The faucet does not say what counts as a spend; for devnet the official guide names a finalized paid compute channel or a settled HTLC to another account. Gateway inference with an API key is paid by the key's broker, not by your wallet. The CLI's wallet-paid lanes (`session run`, `launch --pay wallet`, `hermes direct`) need a miner's session endpoint, and as of 26 Nov 2026 none is published for testnet. Until that changes, one claim per wallet.
 
 ## Watcher (`izle.mjs`)
 
-Keyless: it never touches the wallet. It runs `flop network status`, reads GitHub and the official guide, writes `izle-log.jsonl`, and notifies on changes: faucet ready / not ready, runtime or genesis change, RPC down / back, gateway published, issue state or new comments (maintainer comments flagged), official guide sections added / changed / removed, CLI warnings and new CLI versions on npm. Failed notifications are queued and retried.
+Keyless: it never touches the wallet. It runs `flop network status`, reads the testnet gateway, GitHub and the official guide, writes `izle-log.jsonl`, and notifies on changes: faucet ready / not ready, runtime or genesis change, RPC down / back, issue state or new comments (maintainer comments flagged), official guide sections added / changed / removed, CLI warnings and new CLI versions on npm. Failed notifications are queued and retried.
+
+The gateway is read directly, without a key and without sending any inference: `GET /health` and `GET /v1/models` on `https://gateway.testnet.flop.network`. It notifies when the gateway opens, when it is not open in two checks in a row (once per outage), and when the model list changes (only after the new list is seen in two successful reads in a row; a failed read in between starts the count again, so a one-hour flicker stays quiet). If the list could not be read at first, you are notified when it is first read. "Open" means HTTP 2xx and `status: "ok"`; if the reply names a network, it must be `testnet` / `live`. That shape comes from how the official CLI reads its devnet gateway; the raw testnet reply is saved in the log (`gwHam`) so it can be checked.
 
 Setup in short: install the ntfy app, subscribe to a hard-to-guess topic (**the topic name works like a password**), copy `ayar.ornek.json` to `ayar.json` with your topic, run `node izle.mjs --test-bildirim`, then `node izle.mjs`, and schedule it hourly with Task Scheduler. The exact commands are in section 10 of [Turkce-Kurulum.md](Turkce-Kurulum.md).
 
@@ -144,17 +160,21 @@ npm ci
 npm test
 ```
 
-71 scenarios against a local fake chain and a fake faucet (`test/mock.mjs`, real Substrate metadata, sr25519 signatures actually verified). They cover pre-checks, `/health` (including HTTP errors with `ready: true`, string or missing `ready`, broken JSON), timeouts, retry-later, refusals, the same nonce, lost responses, corrupt and unknown state, concurrent runs and stale locks, on-chain failure, transfers to someone else, late finality, exit codes of `--kontrol` after a resolved claim, and transient RPC errors. Runs on Linux/macOS/WSL; CI runs it on every push.
+- `test/test.sh`: 71 `claim.mjs` scenarios against a local fake chain and a fake faucet (`test/mock.mjs`, real Substrate metadata, sr25519 signatures actually verified). They cover pre-checks, `/health` (including HTTP errors with `ready: true`, string or missing `ready`, broken JSON), timeouts, retry-later, refusals, the same nonce, lost responses, corrupt and unknown state, concurrent runs and stale locks, on-chain failure, transfers to someone else, late finality, exit codes of `--kontrol` after a resolved claim, and transient RPC errors.
+- `test/izle-test.sh`: 54 watcher scenarios against fake gateway, ntfy, npm and GitHub servers (`test/izle-mock.mjs`) and a fake CLI: gateway open / 503 / dropped connection / HTML 502 / 403 / wrong network / not live, the two-check thresholds, model list changes and flicker, a failed read between two sightings of a new list, a model list that can't be read on the first run, a broken model endpoint, upgrading from a v4 state file, queued notifications, and that the ntfy topic never reaches the log or state file.
+
+Runs on Linux/macOS/WSL; CI runs both on every push.
 
 ## Limitations
 
 - Payment is verified through the `balances.Transfer` event. If the faucet pays another way, the script stops with *dogrulanamadi* rather than guessing.
 - The faucet API and docs are young and change often. Re-check [flop.network/llms.txt](https://flop.network/llms.txt) before relying on this.
 - `CLAIM_*` and `IZLE_*` environment variables exist only for tests.
+- `claim.mjs` talks to the chain directly and does not depend on the CLI's runtime check. The CLI (pinned to 0.9.1, which accepts runtime 1014039) is used to create the wallet and for `network status`. When the runtime changes again, a newer CLI may be needed; the watcher tells you.
 
 ## Credits
 
-Written with Claude (Anthropic) and independently reviewed by ChatGPT over five rounds (nine bugs found and fixed). Neither ever saw a private key, seed phrase or password.
+Written with Claude (Anthropic). `claim.mjs` was independently reviewed by ChatGPT over five rounds (nine bugs found and fixed), and the v5 watcher in one more round (two notification bugs found and fixed). Neither ever saw a private key, seed phrase or password.
 
 ## License
 

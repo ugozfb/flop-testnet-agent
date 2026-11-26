@@ -1,7 +1,8 @@
-// FLOP testnet izleyici v4 (anahtarsiz). Gorev Zamanlayici saatte bir calistirir.
-// Resmi CLI ile zinciri ve faucet'i okur, her kontrolu izle-log.jsonl'e yazar, durum degisirse
-// ntfy ile telefona bildirim yollar. Gonderilemeyen bildirimler kuyrukta bekler, sonraki kontrolde
-// yeniden denenir. Hicbir anahtar ya da cuzdan kullanmaz.
+// FLOP testnet izleyici v5 (anahtarsiz). Gorev Zamanlayici saatte bir calistirir.
+// Resmi CLI ile zinciri ve faucet'i okur, testnet gateway'in /health ve /v1/models uclarini dogrudan
+// okur, her kontrolu izle-log.jsonl'e yazar, durum degisirse ntfy ile telefona bildirim yollar.
+// Gonderilemeyen bildirimler kuyrukta bekler, sonraki kontrolde yeniden denenir.
+// Hicbir anahtar ya da cuzdan kullanmaz.
 import { execFile } from 'node:child_process';
 import { readFile, writeFile, appendFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,8 @@ const RPC_ALARM = 3;
 const KUYRUK_MAX = 30;
 const HASH = /^0x[0-9a-f]{64}$/i;
 const GH_API = (process.env.IZLE_GH_URL || 'https://api.github.com/repos/flop-labs/network/issues').replace(/\/+$/, '');
+const GW = (process.env.IZLE_GW_URL || 'https://gateway.testnet.flop.network').replace(/\/+$/, '');
+const GW_ALARM = 2; // gateway ust uste bu kadar kontrolde acik degilse bildirim
 
 function short(s, n) { return String(s || '').replace(/\s+/g, ' ').trim().slice(0, n || 300); }
 
@@ -72,6 +75,61 @@ async function npmLatest() {
   } catch (e) {
     return { hata: (e.cause && (e.cause.code || e.cause.message)) || e.message };
   }
+}
+
+function hataMetni(e) { return (e && e.cause && (e.cause.code || e.cause.message)) || (e && e.message) || String(e); }
+
+// Testnet gateway'i dogrudan okur (anahtarsiz, inference yok): /health ve /v1/models
+// acik: HTTP 2xx ve status=ok (ag bilgisi varsa testnet/live olmali)
+// kapali: sunucu cevap verdi ama saglikli degil (5xx JSON, status!=ok, baska ag)
+// bilinmiyor: baglanti hatasi, JSON olmayan cevap ya da 4xx
+async function gatewayKontrol() {
+  const out = { durum: 'bilinmiyor', neden: null, ag: null, ham: null, modeller: null, modelHata: null, kapasite: null, madenci: null };
+  try {
+    const r = await fetch(GW + '/health', { signal: AbortSignal.timeout(20000) });
+    const metin = await r.text();
+    out.ham = short(metin, 300);
+    let h = null;
+    try { h = JSON.parse(metin); } catch (e) { /* JSON degil */ }
+    const nesne = !!h && typeof h === 'object' && !Array.isArray(h);
+    const ag = nesne && h.network && typeof h.network === 'object' ? h.network : null;
+    if (ag) out.ag = short(ag.network ?? '?', 40) + '/' + short(ag.status ?? '?', 40);
+    if (!nesne) out.neden = 'health HTTP ' + r.status + ', JSON degil';
+    else if (r.status >= 500) { out.durum = 'kapali'; out.neden = 'health HTTP ' + r.status + (h.status !== undefined ? ', status=' + short(h.status, 40) : ''); }
+    else if (!r.ok) out.neden = 'health HTTP ' + r.status;
+    else if (h.status !== 'ok') { out.durum = 'kapali'; out.neden = 'status=' + short(h.status, 40); }
+    else if (ag && ag.network !== undefined && ag.network !== 'testnet') { out.durum = 'kapali'; out.neden = 'gateway baska ag bildiriyor: ' + out.ag; }
+    else if (ag && ag.status !== undefined && ag.status !== 'live') { out.durum = 'kapali'; out.neden = 'ag durumu ' + out.ag; }
+    else { out.durum = 'acik'; out.neden = 'status=ok' + (ag ? ', ' + out.ag : ' (ag bilgisi yok)'); }
+  } catch (e) {
+    out.neden = 'health okunamadi: ' + short(hataMetni(e), 120);
+  }
+  try {
+    const r = await fetch(GW + '/v1/models', { signal: AbortSignal.timeout(30000) });
+    if (!r.ok) out.modelHata = 'HTTP ' + r.status;
+    else {
+      const j = await r.json();
+      if (!j || !Array.isArray(j.data)) out.modelHata = 'data alani yok';
+      else {
+        const ids = new Set();
+        const madenci = new Set();
+        let kapasite = null;
+        for (const m of j.data) {
+          if (!m || typeof m.id !== 'string' || !m.id) continue;
+          ids.add(short(m.id, 80));
+          const x = m['x-flop'];
+          if (x && Number.isFinite(x.capacity_tpm)) kapasite = (kapasite || 0) + x.capacity_tpm;
+          if (x && Array.isArray(x.price_sources)) for (const s of x.price_sources) if (s && typeof s.miner_address === 'string') madenci.add(s.miner_address);
+        }
+        out.modeller = [...ids].sort();
+        out.kapasite = kapasite;
+        out.madenci = madenci.size;
+      }
+    }
+  } catch (e) {
+    out.modelHata = short(hataMetni(e), 120);
+  }
+  return out;
 }
 
 const GH_HDR = { 'User-Agent': 'flop-izleyici', Accept: 'application/vnd.github+json' };
@@ -176,6 +234,7 @@ const issueler = {};
 for (const n of izlenenIssue) issueler[n] = await issueDurum(n);
 const belgeler = {};
 for (const u of izlenenBelge) belgeler[u] = await belgeDurum(u);
+const gw = await gatewayKontrol();
 
 const now = {
   zaman: new Date().toISOString(),
@@ -194,6 +253,13 @@ const now = {
   gateway: gateway === undefined ? 'bilinmiyor' : gateway,
   issueler: Object.fromEntries(Object.entries(issueler).map(([n, d]) => [n, d.hata ? { hata: d.hata } : { durum: d.durum, yorumSayisi: d.yorumlar ? d.yorumlar.length : null }])),
   belgeler: Object.fromEntries(Object.entries(belgeler).map(([u, d]) => [u, d.hata ? { hata: d.hata } : { ozet: d.ozet }])),
+  gwDurum: gw.durum,
+  gwNeden: gw.neden,
+  gwAg: gw.ag,
+  gwModeller: gw.modeller,
+  gwModelHata: gw.modelHata,
+  gwKapasite: gw.kapasite,
+  gwMadenci: gw.madenci,
 };
 const p = prev || {};
 now.rpcHataSayac = rpcOk ? 0 : (p.rpcHataSayac || 0) + 1;
@@ -216,13 +282,43 @@ for (const n of izlenenIssue) if (issueler[n].yorumlar) now.sonYorumlar[n] = iss
 const oncekiBelge = p.sonBelgeler || {};
 now.sonBelgeler = { ...oncekiBelge };
 for (const u of izlenenBelge) if (belgeler[u].bolumler) now.sonBelgeler[u] = belgeler[u].bolumler;
+// gateway: ust uste kotu kontrol sayaci, son bildirilen durum (acik/kapali), model listesi
+// sonGwModeller: son dogrulanmis (bildirilmis ya da ilk okunmus) liste; null = hic okunamadi
+// gwModelAday: bir onceki BASARILI okumadaki liste. Okuma hatasi araya girerse sifirlanir,
+// boylece degisiklik ancak ust uste iki basarili okumada ayni gorulurse bildirilir.
+const gwIyi = gw.durum === 'acik';
+now.gwKotuSayac = gwIyi ? 0 : (p.gwKotuSayac || 0) + 1;
+now.sonGwBildirilen = p.sonGwBildirilen ?? null;
+const gwIlk = !Array.isArray(p.sonGwModeller);
+now.sonGwModeller = Array.isArray(p.sonGwModeller) ? p.sonGwModeller : null;
+now.gwModelAday = Array.isArray(p.gwModelAday) ? p.gwModelAday : null;
+let gwModelFark = null;
+let gwModelIlkOkuma = false;
+if (gw.modeller) {
+  const ayni = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
+  if (gwIlk) { now.sonGwModeller = gw.modeller; gwModelIlkOkuma = true; }
+  else if (!ayni(gw.modeller, now.sonGwModeller) && ayni(gw.modeller, now.gwModelAday)) {
+    const eski = new Set(now.sonGwModeller);
+    const yeni = new Set(gw.modeller);
+    gwModelFark = [...gw.modeller.filter((m) => !eski.has(m)).map((m) => '+ ' + m), ...now.sonGwModeller.filter((m) => !yeni.has(m)).map((m) => '- ' + m)];
+    now.sonGwModeller = gw.modeller;
+  }
+  now.gwModelAday = gw.modeller;
+} else {
+  now.gwModelAday = null;
+}
+let gwOzetGosterildi = false; // bu calismada model listesini iceren bir bildirim var mi
+const gwOzet = 'model: ' + (gw.modeller ? (gw.modeller.length ? gw.modeller.join(', ') : 'hazir model yok') : 'okunamadi (' + gw.modelHata + ')') +
+  (gw.kapasite !== null ? ', kapasite ' + gw.kapasite + ' token/dk' : '') + (gw.madenci !== null ? ', fiyat veren madenci ' + gw.madenci : '');
 
 const olaylar = [];
 if (!prev) {
   olaylar.push(['FLOP izleyici basladi',
     'CLI ' + (cliOk ? 'OK' : 'BASARISIZ (kod ' + run.kod + ')') + ', RPC ' + (rpcOk ? 'OK' : 'okunamadi') +
     ', genesis ' + (genesisOk ? 'resmi degerle ayni' : 'KONTROL ET') + ', spec ' + spec +
-    ', faucet ' + faucetDurum + ' (' + faucetNeden + ')', 'information_source']);
+    ', faucet ' + faucetDurum + ' (' + faucetNeden + '), gateway ' + gw.durum + ' (' + gw.neden + '), ' + gwOzet, 'information_source']);
+  gwOzetGosterildi = true;
+  if (gwIyi) now.sonGwBildirilen = 'acik';
 } else {
   if (faucetDurum === 'hazir' && p.sonFaucet !== 'hazir') {
     olaylar.push(['Faucet hazir gorunuyor', 'Faucet hazir oldugunu bildiriyor (testnet, genesis resmi degerle ayni, ready=true). ' +
@@ -244,8 +340,26 @@ if (!prev) {
     olaylar.push(['RPC geri geldi', 'Zincir yeniden okunabiliyor.', 'white_check_mark']);
   }
   if (gateway !== undefined && 'sonGateway' in p && gateway !== p.sonGateway) {
-    olaylar.push(['TESTNET GATEWAY DEGISTI', 'CLI profilindeki gateway: ' + (p.sonGateway || 'yok') + ' -> ' + (gateway || 'yok') +
-      '. Gateway yayimlandiysa testnet inference mumkun olabilir.', 'rotating_light']);
+    olaylar.push(['CLI gateway adresi degisti', 'CLI profilindeki testnet gateway: ' + (p.sonGateway || 'yok') + ' -> ' + (gateway || 'yok') +
+      '. Gateway\'in calisip calismadigini ayri kontrol ediyoruz (gateway bildirimleri).', 'information_source']);
+  }
+  if (gwIyi && now.sonGwBildirilen !== 'acik') {
+    olaylar.push([now.sonGwBildirilen === 'kapali' ? 'Testnet gateway yeniden acik' : 'Testnet gateway acik',
+      'Saglik kontrolu: ' + gw.neden + '. ' + gwOzet + '. ' + GW, 'white_check_mark']);
+    now.sonGwBildirilen = 'acik';
+    gwOzetGosterildi = true;
+  }
+  if (!gwIyi && now.gwKotuSayac >= GW_ALARM && now.sonGwBildirilen !== 'kapali') {
+    olaylar.push([gw.durum === 'kapali' ? 'Testnet gateway kapali' : 'Testnet gateway okunamiyor',
+      'Ust uste ' + now.gwKotuSayac + ' kontrolde acik degil: ' + gw.neden + (gw.ham ? ' | yanit: ' + short(gw.ham, 150) : '') + '. ' + GW, 'warning']);
+    now.sonGwBildirilen = 'kapali';
+  }
+  if (gwModelIlkOkuma && !gwOzetGosterildi) {
+    olaylar.push(['Gateway model listesi okundu', 'Model listesi ilk kez okunabildi. ' + gwOzet + '. ' + GW, 'robot']);
+  }
+  if (gwModelFark && gwModelFark.length) {
+    olaylar.push(['Gateway model listesi degisti', gwModelFark.slice(0, 8).join(' ; ') + ' (+ eklendi, - cikti). Simdi: ' +
+      (gw.modeller.length ? gw.modeller.join(', ') : 'hazir model yok'), 'robot']);
   }
   for (const n of izlenenIssue) {
     const d = issueler[n];
@@ -307,14 +421,15 @@ while (kalan.length > KUYRUK_MAX) { kalan.shift(); atilan++; }
 now.bekleyen = kalan;
 
 await appendFile(LOG, JSON.stringify({
-  ...now, olaylar: olaylar.map((o) => o[0]), bildirimler, kuyruktanAtilan: atilan,
+  ...now, olaylar: olaylar.map((o) => o[0]), bildirimler, kuyruktanAtilan: atilan, gwHam: gw.ham,
   cliHata: run.hata, cliStdout: short(run.stdout, 3000), cliStderr: short(run.stderr, 1000),
 }) + '\n');
 await writeFile(STATE, JSON.stringify(now, null, 2));
 
 console.log(now.zaman + ' cli=' + (cliOk ? 'OK' : 'BASARISIZ kod=' + run.kod) + ' rpc=' + (rpcOk ? 'OK' : 'YOK') +
   ' genesis=' + (genesisOk ? 'OK' : rpcGenesis) + ' spec=' + spec + ' faucet=' + faucetDurum + ' (' + faucetNeden + ')' +
-  ' cli_kurulu=' + kuruluSurum + ' npm=' + (npm.surum || 'hata: ' + npm.hata) + ' gateway=' + now.gateway +
+  ' cli_kurulu=' + kuruluSurum + ' npm=' + (npm.surum || 'hata: ' + npm.hata) + ' gateway_profil=' + now.gateway +
+  ' gw=' + gw.durum + ' (' + gw.neden + ') ' + gwOzet +
   ' issue=' + izlenenIssue.map((n) => '#' + n + ':' + (issueler[n].durum ? issueler[n].durum + '/' + (issueler[n].yorumlar ? issueler[n].yorumlar.length : '?') + ' yorum' : 'hata ' + issueler[n].hata)).join(',') +
   ' belge=' + izlenenBelge.map((u) => (belgeler[u].ozet || 'hata ' + belgeler[u].hata)).join(',') +
   (now.cliUyari ? ' uyari=' + now.cliUyari : ''));
